@@ -224,7 +224,7 @@ export const createGymBranch = asyncHandler(async (req, res) => {
     saasStatus: hasPriorTrial ? 'expired' : 'trial',
     saasExpiresAt: hasPriorTrial
       ? new Date(Date.now() - 1000)
-      : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     settings: {
       memberCodePrefix: 'FG',
       nextMemberNumber: 1,
@@ -259,6 +259,6 @@ export const createGymBranch = asyncHandler(async (req, res) => {
     },
     hasPriorTrial
       ? 'New gym branch created! Activate a SaaS plan to start using this branch.'
-      : 'New gym branch created with 14-day free trial!'
+      : 'New gym branch created with 7-day free trial!'
   );
 });

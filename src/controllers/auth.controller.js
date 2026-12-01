@@ -126,11 +126,14 @@ export const register = asyncHandler(async (req, res) => {
       gymTrialQuery.push({ phone: { $regex: `${last10}$` } });
     }
   }
-  const hasPriorGymTrial = await Gym.exists({ $or: gymTrialQuery });
+  const hasPriorGymTrial = await Gym.exists({
+    _id: { $ne: gym._id },
+    $or: gymTrialQuery,
+  });
 
   // Check if an active SaaS plan exists (do not auto-create if none exists)
   const defaultSaaSPlan = await SaaSPlan.findOne({ isActive: true }).sort({ sortOrder: 1, price: 1 });
-  const trialEnds = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  const trialEnds = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
   if (hasPriorGymTrial) {
     gym.status = 'inactive';

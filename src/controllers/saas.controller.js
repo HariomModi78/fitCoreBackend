@@ -563,12 +563,19 @@ export const getGymSaaSStatus = asyncHandler(async (req, res) => {
     daysLeft = Math.ceil((expiresAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
   }
 
+  const trialEnd = gym.trialEndsAt ? new Date(gym.trialEndsAt) : expiresAt;
+  const trialDays =
+    trialEnd && gym.createdAt
+      ? Math.max(1, Math.round((trialEnd.getTime() - new Date(gym.createdAt).getTime()) / (1000 * 60 * 60 * 24)))
+      : 7;
+
   return ApiResponse.success(res, {
     gymId: gym._id,
     gymName: gym.name,
     saasStatus: isExpired ? 'expired' : gym.saasStatus || 'active',
     saasExpiresAt: gym.saasExpiresAt,
     trialEndsAt: gym.trialEndsAt,
+    trialDays,
     isExpired,
     daysLeft,
     activePlan: gym.saasPlanId,

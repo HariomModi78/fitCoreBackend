@@ -104,6 +104,51 @@ export const getMemberById = asyncHandler(async (req, res) => {
   });
 });
 
+const assertUniqueMemberContactInGym = async ({
+  gymId,
+  phone,
+  email,
+  excludeMemberId = null,
+}) => {
+  const baseFilter = {
+    gymId,
+    status: { $ne: 'archived' },
+    ...(excludeMemberId ? { _id: { $ne: excludeMemberId } } : {}),
+  };
+
+  if (phone !== undefined) {
+    const cleanPhone = String(phone || '').trim();
+    const digits = cleanPhone.replace(/\D/g, '');
+    const last10 = digits.length >= 10 ? digits.slice(-10) : '';
+
+    const phoneConditions = [{ phone: cleanPhone }];
+    if (last10) {
+      phoneConditions.push({ phone: { $regex: `${escapeRegex(last10)}$` } });
+    }
+
+    const existingPhone = await Member.findOne({
+      ...baseFilter,
+      $or: phoneConditions,
+    }).select('_id');
+
+    if (existingPhone) {
+      throw ApiError.conflict('A member with this mobile number already exists in this gym.');
+    }
+  }
+
+  if (email !== undefined && String(email || '').trim() !== '') {
+    const normalizedEmail = String(email).toLowerCase().trim();
+    const existingEmail = await Member.findOne({
+      ...baseFilter,
+      email: normalizedEmail,
+    }).select('_id');
+
+    if (existingEmail) {
+      throw ApiError.conflict('A member with this email address already exists in this gym.');
+    }
+  }
+};
+
 export const createMember = asyncHandler(async (req, res) => {
   const {
     name,
@@ -119,6 +164,12 @@ export const createMember = asyncHandler(async (req, res) => {
   if (!name || !phone) {
     throw ApiError.badRequest('Member name and phone number are required');
   }
+
+  await assertUniqueMemberContactInGym({
+    gymId: req.gymId,
+    phone,
+    email,
+  });
 
   // Atomically increment member counter on Gym model to guarantee unique code
   const gym = await Gym.findByIdAndUpdate(
@@ -167,6 +218,13 @@ export const updateMember = asyncHandler(async (req, res) => {
   if (!member) {
     throw ApiError.notFound('Member not found');
   }
+
+  await assertUniqueMemberContactInGym({
+    gymId: req.gymId,
+    phone: phone !== undefined ? phone : undefined,
+    email: email !== undefined ? email : undefined,
+    excludeMemberId: member._id,
+  });
 
   if (name) member.name = name.trim();
   if (phone) member.phone = phone.trim();
