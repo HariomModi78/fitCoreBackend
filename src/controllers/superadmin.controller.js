@@ -1,56 +1,91 @@
 import Gym from '../models/Gym.js';
 import User from '../models/User.js';
-import Member from '../models/Member.js';
 import SaaSPlan from '../models/SaaSPlan.js';
+import SaaSCheckoutAttempt from '../models/SaaSCheckoutAttempt.js';
 import GymSaaSSubscription from '../models/GymSaaSSubscription.js';
-import Subscription from '../models/Subscription.js';
 import AuditLog from '../models/AuditLog.js';
 import ApiResponse from '../utils/apiResponse.js';
 import ApiError from '../utils/apiError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { escapeRegex } from '../middlewares/sanitize.js';
 
-// 1. Global Platform Metrics & KPI Overview
+// Helper to compute accurate SaaS status for a gym
+const computeEffectiveSaasStatus = (gym) => {
+  if (gym.status === 'suspended' || gym.saasStatus === 'suspended') {
+    return 'suspended';
+  }
+  if (gym.saasExpiresAt && new Date(gym.saasExpiresAt) < new Date()) {
+    return 'expired';
+  }
+  if (gym.saasStatus === 'active' || gym.saasPlanId) {
+    return 'active';
+  }
+  return gym.saasStatus || gym.status || 'trial';
+};
+
+// 1. Global Platform Metrics & KPI Overview (SaaS Application Data Only)
 export const getPlatformStats = asyncHandler(async (req, res) => {
   const [
-    totalGyms,
-    activeGyms,
-    trialGyms,
-    suspendedGyms,
-    totalMembers,
-    activeMemberSubs,
-    totalUsers,
-    saasPlans,
+    allGyms,
+    totalSaaSPlans,
+    activePaidSubscriptions,
+    allActiveSubs,
   ] = await Promise.all([
-    Gym.countDocuments(),
-    Gym.countDocuments({ status: 'active' }),
-    Gym.countDocuments({ status: 'trial' }),
-    Gym.countDocuments({ status: 'suspended' }),
-    Member.countDocuments(),
-    Subscription.countDocuments({ status: 'active' }),
-    User.countDocuments(),
-    SaaSPlan.find(),
+    Gym.find().select('status saasStatus saasExpiresAt saasPlanId ownerId').lean(),
+    SaaSPlan.countDocuments({ isActive: true }),
+    GymSaaSSubscription.countDocuments({ status: 'active' }),
+    GymSaaSSubscription.find({
+      status: { $in: ['active', 'trial'] },
+    }).populate('planId'),
   ]);
 
-  // Aggregate SaaS subscription health
-  const activeSaaSSubs = await GymSaaSSubscription.find({
-    status: { $in: ['active', 'trial'] },
-  }).populate('planId');
+  let activeGyms = 0;
+  let trialGyms = 0;
+  let expiredGyms = 0;
+  let suspendedGyms = 0;
+
+  allGyms.forEach((g) => {
+    const eff = computeEffectiveSaasStatus(g);
+    if (eff === 'active') activeGyms += 1;
+    else if (eff === 'trial') trialGyms += 1;
+    else if (eff === 'expired') expiredGyms += 1;
+    else if (eff === 'suspended') suspendedGyms += 1;
+  });
+
+  const totalGyms = allGyms.length;
 
   let estimatedMRR = 0;
-  activeSaaSSubs.forEach((sub) => {
+  let totalSaaSRevenue = 0;
+  allActiveSubs.forEach((sub) => {
+    if (typeof sub.amount === 'number') {
+      totalSaaSRevenue += sub.amount;
+    }
     if (sub.planId?.price) {
-      // Normalize to monthly
-      const months = sub.planId.durationUnit === 'years' ? (sub.planId.duration || 1) * 12 : (sub.planId.duration || 1);
+      const months =
+        sub.planId.durationUnit === 'years'
+          ? (sub.planId.duration || 1) * 12
+          : sub.planId.durationUnit === 'days'
+          ? (sub.planId.duration || 30) / 30
+          : sub.planId.duration || 1;
       estimatedMRR += Math.round(sub.planId.price / (months || 1));
     }
   });
 
-  // Recent 5 gyms with owner details
-  const recentGyms = await Gym.find()
+  const ownerIds = await Gym.distinct('ownerId');
+  const totalOwners = ownerIds.filter(Boolean).length;
+
+  // Recent 5 gyms with owner and SaaS plan details
+  const recentGymsRaw = await Gym.find()
     .sort({ createdAt: -1 })
     .limit(5)
-    .populate('ownerId', 'name email phone phoneVerified');
+    .populate('ownerId', 'name email phone phoneVerified')
+    .populate('saasPlanId', 'name price duration durationUnit')
+    .lean();
+
+  const recentGyms = recentGymsRaw.map((g) => ({
+    ...g,
+    effectiveSaasStatus: computeEffectiveSaasStatus(g),
+  }));
 
   return ApiResponse.success(
     res,
@@ -59,10 +94,12 @@ export const getPlatformStats = asyncHandler(async (req, res) => {
         totalGyms,
         activeGyms,
         trialGyms,
+        expiredGyms,
         suspendedGyms,
-        totalMembers,
-        activeMemberSubs,
-        totalUsers,
+        totalOwners,
+        totalSaaSPlans,
+        activePaidSubscriptions,
+        totalSaaSRevenue,
         estimatedMRR,
       },
       recentGyms,
@@ -76,10 +113,6 @@ export const getAllGyms = asyncHandler(async (req, res) => {
   const { search, status, page = 1, limit = 20 } = req.query;
 
   const query = {};
-  if (status && status !== 'all') {
-    query.status = status;
-  }
-
   if (search && search.trim()) {
     const s = escapeRegex(search.trim());
     query.$or = [
@@ -90,36 +123,33 @@ export const getAllGyms = asyncHandler(async (req, res) => {
     ];
   }
 
+  const allMatchingGyms = await Gym.find(query)
+    .sort({ createdAt: -1 })
+    .populate('ownerId', 'name email phone phoneVerified lastLogin')
+    .populate('saasPlanId', 'name price originalPrice duration durationUnit')
+    .lean();
+
+  const withEffective = allMatchingGyms.map((g) => ({
+    ...g,
+    effectiveSaasStatus: computeEffectiveSaasStatus(g),
+  }));
+
+  const filteredGyms =
+    status && status !== 'all'
+      ? withEffective.filter((g) => g.effectiveSaasStatus === status)
+      : withEffective;
+
   const p = Math.max(1, parseInt(page, 10));
   const l = Math.max(1, Math.min(100, parseInt(limit, 10)));
-  const skip = (p - 1) * l;
+  const total = filteredGyms.length;
+  const gyms = filteredGyms.slice((p - 1) * l, p * l);
 
-  const [total, gyms] = await Promise.all([
-    Gym.countDocuments(query),
-    Gym.find(query)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(l)
-      .populate('ownerId', 'name email phone phoneVerified lastLogin')
-      .lean(),
-  ]);
-
-  // Attach member counts and current SaaS subscription to each gym
+  // Attach latest SaaS subscription to each gym (no gym member data)
   const gymIds = gyms.map((g) => g._id);
-  const [memberCounts, saasSubs] = await Promise.all([
-    Member.aggregate([
-      { $match: { gymId: { $in: gymIds } } },
-      { $group: { _id: '$gymId', count: { $sum: 1 } } },
-    ]),
-    GymSaaSSubscription.find({ gymId: { $in: gymIds } })
-      .sort({ createdAt: -1 })
-      .populate('planId'),
-  ]);
-
-  const countMap = {};
-  memberCounts.forEach((c) => {
-    countMap[c._id.toString()] = c.count;
-  });
+  const saasSubs = await GymSaaSSubscription.find({ gymId: { $in: gymIds } })
+    .sort({ createdAt: -1 })
+    .populate('planId', 'name price originalPrice duration durationUnit')
+    .lean();
 
   const subMap = {};
   saasSubs.forEach((sub) => {
@@ -130,7 +160,6 @@ export const getAllGyms = asyncHandler(async (req, res) => {
 
   const enrichedGyms = gyms.map((gym) => ({
     ...gym,
-    memberCount: countMap[gym._id.toString()] || 0,
     subscription: subMap[gym._id.toString()] || null,
   }));
 
@@ -159,20 +188,33 @@ export const updateGymStatus = asyncHandler(async (req, res) => {
     throw ApiError.notFound('Gym not found');
   }
 
-  if (status && ['active', 'trial', 'suspended', 'inactive'].includes(status)) {
-    gym.status = status;
+  if (status && ['active', 'trial', 'suspended', 'inactive', 'expired'].includes(status)) {
+    if (status === 'expired') {
+      gym.saasStatus = 'expired';
+      gym.status = 'inactive';
+    } else {
+      gym.status = status;
+      if (['active', 'trial', 'suspended'].includes(status)) {
+        gym.saasStatus = status;
+      }
+    }
   }
 
   // If extending trial or active period
   if (extendDays && parseInt(extendDays, 10) > 0) {
     const daysToAdd = parseInt(extendDays, 10);
+    const currentExpiry =
+      gym.saasExpiresAt && new Date(gym.saasExpiresAt) > new Date()
+        ? new Date(gym.saasExpiresAt)
+        : new Date();
+    const newExpiry = new Date(currentExpiry.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
+    gym.saasExpiresAt = newExpiry;
+    if (gym.status === 'suspended') gym.status = 'active';
+    if (gym.saasStatus === 'expired') gym.saasStatus = 'active';
+
     const sub = await GymSaaSSubscription.findOne({ gymId: gym._id }).sort({ createdAt: -1 });
     if (sub) {
-      const currentEnd = sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) > new Date()
-        ? new Date(sub.currentPeriodEnd)
-        : new Date();
-      sub.currentPeriodEnd = new Date(currentEnd.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
-      if (gym.status === 'suspended') gym.status = 'active';
+      sub.endDate = newExpiry;
       await sub.save();
     }
   }
@@ -182,17 +224,26 @@ export const updateGymStatus = asyncHandler(async (req, res) => {
   return ApiResponse.success(res, gym, 'Gym tenant updated successfully');
 });
 
-// 4. Platform Users List
+// 4. Platform Gym Owners & SuperAdmins List (SaaS Application Users)
 export const getPlatformUsers = asyncHandler(async (req, res) => {
   const { search, page = 1, limit = 25 } = req.query;
 
-  const query = {};
+  // Only include gym owners and superadmins
+  const ownerIds = await Gym.distinct('ownerId');
+  const query = {
+    $or: [{ _id: { $in: ownerIds } }, { isSuperAdmin: true }],
+  };
+
   if (search && search.trim()) {
     const s = escapeRegex(search.trim());
-    query.$or = [
-      { name: { $regex: s, $options: 'i' } },
-      { email: { $regex: s, $options: 'i' } },
-      { phone: { $regex: s, $options: 'i' } },
+    query.$and = [
+      {
+        $or: [
+          { name: { $regex: s, $options: 'i' } },
+          { email: { $regex: s, $options: 'i' } },
+          { phone: { $regex: s, $options: 'i' } },
+        ],
+      },
     ];
   }
 
@@ -210,10 +261,30 @@ export const getPlatformUsers = asyncHandler(async (req, res) => {
       .lean(),
   ]);
 
+  // Attach owned gyms & their SaaS plan info
+  const userIds = users.map((u) => u._id);
+  const ownedGyms = await Gym.find({ ownerId: { $in: userIds } })
+    .populate('saasPlanId', 'name price duration durationUnit')
+    .select('name slug ownerId saasStatus saasExpiresAt saasPlanId status')
+    .lean();
+
+  const gymsByOwner = {};
+  ownedGyms.forEach((g) => {
+    const key = g.ownerId?.toString();
+    if (!key) return;
+    if (!gymsByOwner[key]) gymsByOwner[key] = [];
+    gymsByOwner[key].push(g);
+  });
+
+  const enrichedUsers = users.map((u) => ({
+    ...u,
+    gyms: gymsByOwner[u._id.toString()] || [],
+  }));
+
   return ApiResponse.success(
     res,
     {
-      users,
+      users: enrichedUsers,
       pagination: {
         total,
         page: p,
@@ -221,7 +292,7 @@ export const getPlatformUsers = asyncHandler(async (req, res) => {
         totalPages: Math.ceil(total / l),
       },
     },
-    'Platform users retrieved successfully'
+    'Platform owners retrieved successfully'
   );
 });
 
@@ -238,4 +309,117 @@ export const getPlatformAuditLogs = asyncHandler(async (req, res) => {
     .lean();
 
   return ApiResponse.success(res, logs, 'Audit logs retrieved successfully');
+});
+
+// 6. SaaS Checkout Leads & Purchase Attempts (Grouped by User for Customer Support)
+export const getCheckoutAttempts = asyncHandler(async (req, res) => {
+  const { status = 'all', search = '', page = 1, limit = 25 } = req.query;
+
+  const pipeline = [
+    { $sort: { updatedAt: -1 } },
+    {
+      $group: {
+        _id: '$userId',
+        userId: { $first: '$userId' },
+        gymId: { $first: '$gymId' },
+        gymName: { $first: '$gymName' },
+        ownerName: { $first: '$ownerName' },
+        email: { $first: '$email' },
+        phone: { $first: '$phone' },
+        latestStatus: { $first: '$status' },
+        latestPlanName: { $first: '$planName' },
+        latestFinalAmount: { $first: '$finalAmount' },
+        latestAppliedCoupon: { $first: '$appliedCouponCode' },
+        latestUpdatedAt: { $first: '$updatedAt' },
+        totalAttempts: { $sum: 1 },
+        attempts: {
+          $push: {
+            _id: '$_id',
+            planName: '$planName',
+            planPrice: '$planPrice',
+            finalAmount: '$finalAmount',
+            appliedCouponCode: '$appliedCouponCode',
+            couponsTried: '$couponsTried',
+            status: '$status',
+            failureReason: '$failureReason',
+            createdAt: '$createdAt',
+            updatedAt: '$updatedAt',
+          },
+        },
+      },
+    },
+    { $sort: { latestUpdatedAt: -1 } },
+  ];
+
+  const allGrouped = await SaaSCheckoutAttempt.aggregate(pipeline);
+
+  // Compute summary counts across grouped users
+  const summary = {
+    total: allGrouped.length,
+    purchased: allGrouped.filter((u) => u.latestStatus === 'purchased').length,
+    paymentAbandoned: allGrouped.filter((u) =>
+      ['payment_initiated', 'payment_abandoned', 'payment_failed'].includes(u.latestStatus)
+    ).length,
+    checkoutLeft: allGrouped.filter((u) => u.latestStatus === 'checkout_opened').length,
+  };
+
+  // Apply status & search filters
+  let filtered = allGrouped;
+  if (status && status !== 'all') {
+    if (status === 'abandoned') {
+      filtered = filtered.filter((u) =>
+        ['payment_initiated', 'payment_abandoned', 'payment_failed'].includes(u.latestStatus)
+      );
+    } else {
+      filtered = filtered.filter((u) => u.latestStatus === status);
+    }
+  }
+
+  if (search && search.trim()) {
+    const q = search.trim().toLowerCase();
+    filtered = filtered.filter((u) => {
+      const matchBasic =
+        (u.gymName || '').toLowerCase().includes(q) ||
+        (u.ownerName || '').toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.phone || '').toLowerCase().includes(q) ||
+        (u.latestPlanName || '').toLowerCase().includes(q);
+      const matchCoupon = u.attempts?.some((a) =>
+        a.couponsTried?.some((c) => (c.code || '').toLowerCase().includes(q))
+      );
+      return matchBasic || matchCoupon;
+    });
+  }
+
+  const p = Math.max(1, parseInt(page, 10));
+  const l = Math.max(1, Math.min(100, parseInt(limit, 10)));
+  const total = filtered.length;
+  const paginatedUsers = filtered.slice((p - 1) * l, p * l);
+
+  return ApiResponse.success(
+    res,
+    {
+      users: paginatedUsers,
+      summary,
+      pagination: {
+        total,
+        page: p,
+        limit: l,
+        totalPages: Math.ceil(total / l),
+      },
+    },
+    'Checkout leads retrieved successfully'
+  );
+});
+
+// 7. Mark User Checkout Leads as Resolved (Delete all attempt documents of that user)
+export const resolveUserCheckoutAttempts = asyncHandler(async (req, res) => {
+  const { userId } = req.params;
+  const result = await SaaSCheckoutAttempt.deleteMany({ userId });
+
+  return ApiResponse.success(
+    res,
+    { deletedCount: result.deletedCount },
+    `Resolved and removed ${result.deletedCount} checkout attempt(s)`
+  );
 });

@@ -1,8 +1,10 @@
 import Gym from '../models/Gym.js';
+import GymMembership from '../models/GymMembership.js';
 import MembershipPlan from '../models/MembershipPlan.js';
 import Member from '../models/Member.js';
 import Subscription from '../models/Subscription.js';
 import Payment from '../models/Payment.js';
+import ApiError from '../utils/apiError.js';
 import ApiResponse from '../utils/apiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { validateTemplatePlaceholders } from '../utils/whatsappService.js';
@@ -175,4 +177,88 @@ export const completeOnboarding = asyncHandler(async (req, res) => {
   }
 
   return ApiResponse.success(res, gym, 'Gym onboarding completed successfully');
+});
+
+// Create an additional gym branch under the same owner account (no duplicate free trial)
+export const createGymBranch = asyncHandler(async (req, res) => {
+  const { name, phone, email, address } = req.body;
+
+  if (!name || !name.trim()) {
+    throw ApiError.badRequest('Branch / Gym name is required');
+  }
+
+  const trimmedName = name.trim();
+  const duplicateName = await Gym.findOne({
+    ownerId: req.user._id,
+    name: { $regex: `^${trimmedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+  });
+  if (duplicateName) {
+    throw ApiError.conflict(`You already have a gym branch named "${trimmedName}"`);
+  }
+
+  const slug =
+    trimmedName
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '-')
+      .replace(/-+/g, '-')
+      .slice(0, 30) +
+    '-' +
+    Math.random().toString(36).substring(2, 6);
+
+  // Check if owner already has any gym (to prevent free trial abuse)
+  const existingGymCount = await Gym.countDocuments({ ownerId: req.user._id });
+  const hasPriorTrial = existingGymCount > 0;
+
+  const branchPhone = (phone && phone.trim()) || req.user.phone || '0000000000';
+  const branchEmail = ((email && email.trim()) || req.user.email || '').toLowerCase();
+
+  const gym = await Gym.create({
+    name: trimmedName,
+    slug,
+    ownerId: req.user._id,
+    phone: branchPhone,
+    email: branchEmail,
+    address: address || {},
+    onboardingCompleted: true,
+    status: hasPriorTrial ? 'inactive' : 'trial',
+    saasStatus: hasPriorTrial ? 'expired' : 'trial',
+    saasExpiresAt: hasPriorTrial
+      ? new Date(Date.now() - 1000)
+      : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+    settings: {
+      memberCodePrefix: 'FG',
+      nextMemberNumber: 1,
+    },
+  });
+
+  const membership = await GymMembership.create({
+    userId: req.user._id,
+    gymId: gym._id,
+    role: 'owner',
+    permissions: [
+      'manage_members',
+      'view_members',
+      'manage_memberships',
+      'record_payments',
+      'view_payments',
+      'view_reports',
+      'manage_expenses',
+    ],
+    status: 'active',
+  });
+
+  return ApiResponse.created(
+    res,
+    {
+      gym,
+      membership: {
+        gym,
+        role: membership.role,
+        permissions: membership.permissions,
+      },
+    },
+    hasPriorTrial
+      ? 'New gym branch created! Activate a SaaS plan to start using this branch.'
+      : 'New gym branch created with 14-day free trial!'
+  );
 });

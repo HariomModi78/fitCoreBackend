@@ -22,6 +22,11 @@ const saasPlanSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    originalPrice: {
+      type: Number,
+      min: 0,
+      default: null,
+    },
     description: {
       type: String,
       default: '',

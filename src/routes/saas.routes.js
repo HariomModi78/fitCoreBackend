@@ -4,6 +4,9 @@ import {
   createSaaSPlan,
   updateSaaSPlan,
   deleteSaaSPlan,
+  validateSaaSCoupon,
+  trackCheckoutStart,
+  trackCheckoutEvent,
   createSubscriptionOrder,
   verifyAndActivateSubscription,
   getGymSaaSStatus,
@@ -24,6 +27,9 @@ router.delete('/plans/:id', verifyJWT, verifySuperAdmin, deleteSaaSPlan);
 
 // 3. Gym SaaS Status & Checkout (Only Gym Owner can initiate purchases)
 router.get('/status', verifyJWT, requireTenant, getGymSaaSStatus);
+router.post('/checkout-attempt', verifyJWT, requireTenant, requireRole('owner'), trackCheckoutStart);
+router.patch('/checkout-attempt/:attemptId', verifyJWT, requireTenant, requireRole('owner'), trackCheckoutEvent);
+router.post('/validate-coupon', verifyJWT, requireTenant, requireRole('owner'), validateSaaSCoupon);
 router.post('/create-order', verifyJWT, requireTenant, requireRole('owner'), createSubscriptionOrder);
 router.post('/verify-payment', verifyJWT, requireTenant, requireRole('owner'), verifyAndActivateSubscription);
 

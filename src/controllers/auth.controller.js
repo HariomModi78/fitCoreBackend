@@ -36,9 +36,24 @@ export const register = asyncHandler(async (req, res) => {
     throw ApiError.badRequest('Name, email, password, and gym name are required');
   }
 
-  const existingUser = await User.findOne({ email: email.toLowerCase() });
+  const normalizedEmail = email.toLowerCase().trim();
+  const cleanPhone = phone ? phone.trim() : '';
+  const phoneDigits = cleanPhone.replace(/\D/g, '');
+  const last10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
+
+  const userDuplicateQuery = [{ email: normalizedEmail }];
+  if (cleanPhone) {
+    userDuplicateQuery.push({ phone: cleanPhone });
+    if (last10) {
+      userDuplicateQuery.push({ phone: { $regex: `${last10}$` } });
+    }
+  }
+
+  const existingUser = await User.findOne({ $or: userDuplicateQuery });
   if (existingUser) {
-    throw ApiError.conflict('An account with this email already exists');
+    throw ApiError.conflict(
+      'An account with this email or mobile number already exists. Please log in to add another gym branch.'
+    );
   }
 
   // Check if mobile number was verified via WhatsApp OTP
@@ -103,33 +118,50 @@ export const register = asyncHandler(async (req, res) => {
     status: 'active',
   });
 
+  // Check if this email or phone has already used a free trial on another gym
+  const gymTrialQuery = [{ email: normalizedEmail }];
+  if (cleanPhone) {
+    gymTrialQuery.push({ phone: cleanPhone });
+    if (last10) {
+      gymTrialQuery.push({ phone: { $regex: `${last10}$` } });
+    }
+  }
+  const hasPriorGymTrial = await Gym.exists({ $or: gymTrialQuery });
+
   // Check if an active SaaS plan exists (do not auto-create if none exists)
   const defaultSaaSPlan = await SaaSPlan.findOne({ isActive: true }).sort({ sortOrder: 1, price: 1 });
   const trialEnds = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
 
-  if (defaultSaaSPlan) {
-    await GymSaaSSubscription.create({
-      gymId: gym._id,
-      planId: defaultSaaSPlan._id,
-      planNameSnapshot: defaultSaaSPlan.name,
-      durationSnapshot: defaultSaaSPlan.duration,
-      durationUnitSnapshot: defaultSaaSPlan.durationUnit,
-      amount: 0,
-      currency: 'INR',
-      status: 'trial',
-      startDate: new Date(),
-      endDate: trialEnds,
-      paymentGateway: 'none',
-      purchasedBy: user._id,
-    });
-    gym.saasPlanId = defaultSaaSPlan._id;
-  }
+  if (hasPriorGymTrial) {
+    gym.status = 'inactive';
+    gym.saasStatus = 'expired';
+    gym.saasExpiresAt = new Date(Date.now() - 1000);
+    await gym.save();
+  } else {
+    if (defaultSaaSPlan) {
+      await GymSaaSSubscription.create({
+        gymId: gym._id,
+        planId: defaultSaaSPlan._id,
+        planNameSnapshot: defaultSaaSPlan.name,
+        durationSnapshot: defaultSaaSPlan.duration,
+        durationUnitSnapshot: defaultSaaSPlan.durationUnit,
+        amount: 0,
+        currency: 'INR',
+        status: 'trial',
+        startDate: new Date(),
+        endDate: trialEnds,
+        paymentGateway: 'none',
+        purchasedBy: user._id,
+      });
+      gym.saasPlanId = defaultSaaSPlan._id;
+    }
 
-  // Ensure gym record has trial expiry set
-  gym.saasStatus = 'trial';
-  gym.trialEndsAt = trialEnds;
-  gym.saasExpiresAt = trialEnds;
-  await gym.save();
+    // Ensure gym record has trial expiry set
+    gym.saasStatus = 'trial';
+    gym.trialEndsAt = trialEnds;
+    gym.saasExpiresAt = trialEnds;
+    await gym.save();
+  }
 
   const token = generateToken(user._id);
   setAuthCookie(res, token);
@@ -150,8 +182,18 @@ export const register = asyncHandler(async (req, res) => {
         name: gym.name,
         slug: gym.slug,
         status: gym.status,
+        saasStatus: gym.saasStatus,
+        saasExpiresAt: gym.saasExpiresAt,
       },
+      memberships: [
+        {
+          gym,
+          role: membership.role,
+          permissions: membership.permissions,
+        },
+      ],
       role: membership.role,
+      permissions: membership.permissions,
       token,
     },
     'Gym owner registered successfully'
