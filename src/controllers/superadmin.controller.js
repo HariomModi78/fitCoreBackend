@@ -17,6 +17,9 @@ const computeEffectiveSaasStatus = (gym) => {
   if (gym.saasExpiresAt && new Date(gym.saasExpiresAt) < new Date()) {
     return 'expired';
   }
+  if (gym.saasStatus === 'trial') {
+    return 'trial';
+  }
   if (gym.saasStatus === 'active' || gym.saasPlanId) {
     return 'active';
   }
@@ -35,7 +38,7 @@ export const getPlatformStats = asyncHandler(async (req, res) => {
     SaaSPlan.countDocuments({ isActive: true }),
     GymSaaSSubscription.countDocuments({ status: 'active' }),
     GymSaaSSubscription.find({
-      status: { $in: ['active', 'trial'] },
+      status: 'active',
     }).populate('planId'),
   ]);
 
@@ -56,11 +59,13 @@ export const getPlatformStats = asyncHandler(async (req, res) => {
 
   let estimatedMRR = 0;
   let totalSaaSRevenue = 0;
+  const now = new Date();
   allActiveSubs.forEach((sub) => {
     if (typeof sub.amount === 'number') {
       totalSaaSRevenue += sub.amount;
     }
-    if (sub.planId?.price) {
+    const isCurrentlyActive = !sub.endDate || new Date(sub.endDate) >= now;
+    if (isCurrentlyActive && sub.amount > 0 && sub.planId?.price) {
       const months =
         sub.planId.durationUnit === 'years'
           ? (sub.planId.duration || 1) * 12
