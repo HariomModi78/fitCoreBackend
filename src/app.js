@@ -97,7 +97,17 @@ if (process.env.NODE_ENV === 'development') {
 }
 
 // Request Parsers
-app.use(express.json({ limit: '10mb' }));
+// Preserve rawBody for Razorpay webhook HMAC signature verification
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req, _res, buf) => {
+      if (req.originalUrl && req.originalUrl.includes('/webhook/razorpay')) {
+        req.rawBody = buf;
+      }
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 

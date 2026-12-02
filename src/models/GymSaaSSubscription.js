@@ -79,6 +79,25 @@ gymSaaSSubscriptionSchema.index({ gymId: 1, status: 1 });
 // 2. SaaS expiration check: scans for gyms whose software subscription is ending. Without it: Slow scan across all SaaS subscriptions.
 gymSaaSSubscriptionSchema.index({ gymId: 1, endDate: 1 });
 
+// 3. Idempotency guards: prevents duplicate subscription activation when both checkout callback and Razorpay webhook fire.
+gymSaaSSubscriptionSchema.index(
+  { razorpayOrderId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { razorpayOrderId: { $type: 'string' } },
+  }
+);
+gymSaaSSubscriptionSchema.index(
+  { razorpayPaymentId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      paymentGateway: 'razorpay',
+      razorpayPaymentId: { $type: 'string' },
+    },
+  }
+);
+
 export const GymSaaSSubscription = mongoose.model(
   'GymSaaSSubscription',
   gymSaaSSubscriptionSchema

@@ -13,26 +13,11 @@ import {
   verifyRazorpayPayment,
 } from '../utils/razorpayService.js';
 import {
-  dispatchWhatsAppMessage,
-  generateWhatsAppUrl,
-} from '../utils/whatsappService.js';
+  computeFutureDate,
+  activateSaaSSubscription,
+} from '../services/saasSubscription.service.js';
 
-// Helper to compute future date from duration & unit
-export const computeFutureDate = (baseDate, duration, durationUnit) => {
-  const date = new Date(baseDate);
-  const dur = parseInt(duration, 10) || 1;
-  const unit = (durationUnit || 'months').toLowerCase();
-
-  if (unit.startsWith('day')) {
-    date.setDate(date.getDate() + dur);
-  } else if (unit.startsWith('year')) {
-    date.setFullYear(date.getFullYear() + dur);
-  } else {
-    // months
-    date.setMonth(date.getMonth() + dur);
-  }
-  return date;
-};
+export { computeFutureDate };
 
 // 1. Get SaaS Plans (for Gym Owners & Superadmins)
 export const getSaaSPlans = asyncHandler(async (req, res) => {
@@ -337,10 +322,15 @@ export const createSubscriptionOrder = asyncHandler(async (req, res) => {
     notes: {
       gymId: gym._id.toString(),
       gymName: gym.name,
+      planId: plan._id.toString(),
       planName: plan.name,
+      userId: req.user._id.toString(),
+      attemptId: attemptId ? String(attemptId) : '',
       duration: `${plan.duration} ${plan.durationUnit}`,
       couponCode: appliedCouponCode || '',
       discountAmount: String(discountAmount),
+      originalAmount: String(plan.price),
+      finalAmount: String(finalAmount),
     },
   });
 
@@ -409,143 +399,33 @@ export const verifyAndActivateSubscription = asyncHandler(async (req, res) => {
     }
   }
 
-  // Compute new expiration date: extend if currently valid, or start from today
-  const now = new Date();
-  const currentExpiry = gym.saasExpiresAt ? new Date(gym.saasExpiresAt) : null;
-  const baseDate = currentExpiry && currentExpiry > now ? currentExpiry : now;
-  const newEndDate = computeFutureDate(baseDate, plan.duration, plan.durationUnit);
-
-  // Update Gym
-  gym.status = 'active';
-  gym.saasStatus = 'active';
-  gym.saasExpiresAt = newEndDate;
-  gym.saasPlanId = plan._id;
-  await gym.save();
-
-  // Increment coupon usage count if applied
-  if (appliedCoupon) {
-    await SaaSCoupon.findByIdAndUpdate(appliedCoupon._id, { $inc: { usedCount: 1 } });
-  }
-
-  // Automatically delete all checkout attempt documents for this user/gym upon successful purchase
-  await SaaSCheckoutAttempt.deleteMany({
-    $or: [{ userId: req.user._id }, { gymId: gym._id }],
-  }).catch(() => {});
-
-  // Record GymSaaSSubscription
-  const subscription = await GymSaaSSubscription.create({
-    gymId: gym._id,
-    planId: plan._id,
-    planNameSnapshot: plan.name,
-    durationSnapshot: plan.duration,
-    durationUnitSnapshot: plan.durationUnit,
-    amount: finalAmount,
-    originalAmount: plan.price,
+  const result = await activateSaaSSubscription({
+    gym,
+    plan,
+    userId: req.user._id,
+    appliedCoupon,
+    finalAmount,
     discountAmount,
-    couponCode: appliedCoupon ? appliedCoupon.code : null,
-    startDate: baseDate,
-    endDate: newEndDate,
-    paymentGateway: finalAmount <= 0 ? 'coupon_free' : 'razorpay',
-    razorpayOrderId: razorpayOrderId || `free_${Date.now()}`,
-    razorpayPaymentId: razorpayPaymentId || `coupon_${appliedCoupon?.code || 'free'}`,
-    razorpaySignature: razorpaySignature || 'coupon_free_verified',
-    purchasedBy: req.user._id,
-    status: 'active',
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+    source: 'checkout',
+    targetPhoneOverride: req.user?.phone || '',
+    skipNotificationWait: false,
   });
-
-  try {
-    await AuditLog.create({
-      gymId: gym._id,
-      userId: req.user._id,
-      action: 'SAAS_SUBSCRIPTION_PURCHASE',
-      details: {
-        planName: plan.name,
-        originalAmount: plan.price,
-        discountAmount,
-        couponCode: appliedCoupon ? appliedCoupon.code : null,
-        amount: finalAmount,
-        newExpiresAt: newEndDate,
-        paymentId: razorpayPaymentId,
-      },
-    });
-  } catch (auditErr) {
-    console.warn('[SaaS AuditLog Warning]:', auditErr.message);
-  }
-
-  // 1. Prepare WhatsApp congratulations message with plan details and expiry
-  const targetPhone = gym.phone || req.user?.phone || '';
-  const expiryFormatted = newEndDate.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
-
-  const whatsappMessage = `🎉 *Congratulations from FitCore!*
-
-Hi *${gym.name}*, your FitCore Gym Management SaaS subscription has been successfully activated! 🚀
-
-📋 *Subscription Details:*
-• Plan: *${plan.name}*
-• Duration: *${plan.duration} ${plan.durationUnit}*
-• Amount Paid: *₹${Number(finalAmount).toLocaleString('en-IN')}*${appliedCoupon ? ` (Coupon *${appliedCoupon.code}* applied: -₹${Number(discountAmount).toLocaleString('en-IN')})` : ''}
-• Payment Gateway: *${finalAmount <= 0 ? '100% Coupon' : 'Razorpay'}* (${razorpayPaymentId || 'Verified'})
-• Valid Until: *${expiryFormatted}*
-
-✨ All core features—including member registrations, payment & expense management, automated WhatsApp renewal alerts, and business reports—are active.
-
-Thank you for choosing FitCore. Stronger Together!
-📞 Support: support@fitcore.app | fitcore.app`;
-
-  // 2. Dispatch WhatsApp message to gym's phone number
-  let whatsappResult = null;
-  const whatsappUrl = targetPhone ? generateWhatsAppUrl(targetPhone, whatsappMessage) : null;
-
-  if (targetPhone) {
-    try {
-      whatsappResult = await dispatchWhatsAppMessage({
-        phone: targetPhone,
-        text: whatsappMessage,
-      });
-      console.log(`[SaaS Purchase]: WhatsApp confirmation dispatched to ${targetPhone} (via: ${whatsappResult?.via})`);
-    } catch (waErr) {
-      console.warn('[SaaS WhatsApp Dispatch Warning]:', waErr.message);
-    }
-  }
-
-  // 3. Create In-App Notification Record for Gym
-  let notificationRecord = null;
-  try {
-    notificationRecord = await Notification.create({
-      gymId: gym._id,
-      type: 'subscription_renewed',
-      title: `🎉 FitCore Subscription Activated: ${plan.name}`,
-      message: whatsappMessage,
-      recipientPhone: targetPhone,
-      whatsappUrl,
-      whatsappStatus: {
-        sent: whatsappResult?.success || false,
-        sentAt: whatsappResult?.success ? new Date() : null,
-        messageId: whatsappResult?.messageId || null,
-        deliveryStatus: whatsappResult?.success ? 'sent' : 'pending',
-        error: whatsappResult?.error || null,
-      },
-      isRead: false,
-    });
-  } catch (notifErr) {
-    console.warn('[SaaS Notification Record Warning]:', notifErr.message);
-  }
 
   return ApiResponse.success(
     res,
     {
-      gym,
-      subscription,
-      notification: notificationRecord,
-      whatsappUrl,
-      whatsappResult,
-      targetPhone,
+      gym: result.gym,
+      subscription: result.subscription,
+      notification: result.notification,
+      whatsappUrl: result.whatsappUrl,
+      whatsappResult: result.whatsappResult,
+      targetPhone: result.targetPhone,
+      alreadyProcessed: result.alreadyProcessed,
     },
-    `Congratulations! Your FitCore subscription is active until ${expiryFormatted}. Confirmation notification sent to ${targetPhone || 'your gym'}.`
+    `Congratulations! Your FitCore subscription is active until ${result.expiryFormatted}. Confirmation notification sent to ${result.targetPhone || 'your gym'}.`
   );
 });
 

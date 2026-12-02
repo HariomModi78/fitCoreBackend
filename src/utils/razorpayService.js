@@ -112,7 +112,32 @@ export const verifyRazorpayPayment = async ({ orderId, paymentId, signature }) =
   return false;
 };
 
+export const verifyRazorpayWebhookSignature = ({ rawBody, signature }) => {
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!webhookSecret || !signature || !rawBody) {
+    return false;
+  }
+
+  const payload = Buffer.isBuffer(rawBody)
+    ? rawBody
+    : Buffer.from(typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody));
+
+  const generatedSignature = crypto
+    .createHmac('sha256', webhookSecret)
+    .update(payload)
+    .digest('hex');
+
+  try {
+    const genBuffer = Buffer.from(generatedSignature, 'utf8');
+    const sigBuffer = Buffer.from(String(signature), 'utf8');
+    return genBuffer.length === sigBuffer.length && crypto.timingSafeEqual(genBuffer, sigBuffer);
+  } catch {
+    return false;
+  }
+};
+
 export default {
   createRazorpayOrder,
   verifyRazorpayPayment,
+  verifyRazorpayWebhookSignature,
 };
