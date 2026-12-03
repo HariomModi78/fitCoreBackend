@@ -312,45 +312,44 @@ export const getMemberRenewalWhatsAppLink = asyncHandler(async (req, res) => {
   return ApiResponse.success(res, { whatsappUrl, text, phone: member.phone });
 });
 
-export const getBroadcastAudienceCount = asyncHandler(async (req, res) => {
-  const { targetAudience = 'all' } = req.query;
-
-  let totalMembers = 0;
-  let membersWithPhone = 0;
-
+const buildBroadcastMemberQuery = async (gymId, targetAudience = 'all') => {
   if (targetAudience === 'pending') {
-    // Find active subscriptions with unpaid balance or due amount > 0
+    // Find subscriptions with unpaid balance or due amount > 0
     const dueSubs = await Subscription.find({
-      gymId: req.gymId,
+      gymId,
       $or: [
         { paymentStatus: { $in: ['unpaid', 'partially_paid'] } },
         { dueAmount: { $gt: 0 } },
       ],
     }).select('memberId');
     const memberIds = [...new Set(dueSubs.map((s) => String(s.memberId)))];
-    totalMembers = await Member.countDocuments({
+    return {
       _id: { $in: memberIds },
-      gymId: req.gymId,
-    });
-    membersWithPhone = await Member.countDocuments({
-      _id: { $in: memberIds },
-      gymId: req.gymId,
-      phone: { $exists: true, $ne: '' },
-    });
-  } else {
-    const query = { gymId: req.gymId };
-    if (targetAudience === 'active') {
-      query.status = 'active';
-    } else if (targetAudience === 'expired') {
-      query.status = 'expired';
-    }
+      gymId,
+      status: { $ne: 'archived' },
+    };
+  }
 
-    totalMembers = await Member.countDocuments(query);
-    membersWithPhone = await Member.countDocuments({
+  const query = { gymId, status: { $ne: 'archived' } };
+  if (targetAudience === 'active') {
+    query.status = 'active';
+  } else if (targetAudience === 'expired') {
+    query.status = 'expired';
+  }
+  return query;
+};
+
+export const getBroadcastAudienceCount = asyncHandler(async (req, res) => {
+  const { targetAudience = 'all' } = req.query;
+  const query = await buildBroadcastMemberQuery(req.gymId, targetAudience);
+
+  const [totalMembers, membersWithPhone] = await Promise.all([
+    Member.countDocuments(query),
+    Member.countDocuments({
       ...query,
       phone: { $exists: true, $ne: '' },
-    });
-  }
+    }),
+  ]);
 
   return ApiResponse.success(res, {
     targetAudience,
@@ -387,30 +386,9 @@ export const sendBroadcastAlert = asyncHandler(async (req, res) => {
     );
   }
 
-  // Multi-tenant check: Query ONLY members belonging to THIS gym!
-  let members = [];
-  if (targetAudience === 'pending') {
-    const dueSubs = await Subscription.find({
-      gymId: req.gymId,
-      $or: [
-        { paymentStatus: { $in: ['unpaid', 'partially_paid'] } },
-        { dueAmount: { $gt: 0 } },
-      ],
-    }).select('memberId');
-    const memberIds = [...new Set(dueSubs.map((s) => String(s.memberId)))];
-    members = await Member.find({
-      _id: { $in: memberIds },
-      gymId: req.gymId,
-    }).select('_id name phone memberCode status');
-  } else {
-    const query = { gymId: req.gymId };
-    if (targetAudience === 'active') {
-      query.status = 'active';
-    } else if (targetAudience === 'expired') {
-      query.status = 'expired';
-    }
-    members = await Member.find(query).select('_id name phone memberCode status');
-  }
+  // Multi-tenant check: Query ONLY non-archived members belonging to THIS gym!
+  const query = await buildBroadcastMemberQuery(req.gymId, targetAudience);
+  const members = await Member.find(query).select('_id name phone memberCode status');
 
   if (members.length === 0) {
     throw ApiError.badRequest(

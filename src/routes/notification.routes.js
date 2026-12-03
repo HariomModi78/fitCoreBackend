@@ -15,7 +15,7 @@ import { requireActiveSaaS } from '../middlewares/saasGuard.js';
 import { requirePermission } from '../middlewares/rbac.js';
 
 const router = Router();
-router.use(verifyJWT, requireTenant);
+router.use(verifyJWT, requireTenant, requireActiveSaaS);
 
 router.get('/', getNotifications);
 router.post('/trigger-reminders', requireActiveSaaS, requirePermission('send_notifications'), triggerExpiryCheck);
