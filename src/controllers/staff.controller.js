@@ -60,16 +60,23 @@ export const inviteStaff = asyncHandler(async (req, res) => {
     throw ApiError.badRequest('Staff email is required');
   }
 
-  const cleanPhone = (phone || '').replace(/\D/g, '').slice(-10);
-  if (!cleanPhone || cleanPhone.length !== 10) {
-    throw ApiError.badRequest('A valid 10-digit mobile number is required to invite staff and send WhatsApp credentials');
+  const rawPhone = (phone || '').trim();
+  const phoneDigits = rawPhone.replace(/\D/g, '');
+  if (!phoneDigits || phoneDigits.length < 7 || phoneDigits.length > 15) {
+    throw ApiError.badRequest('A valid mobile number with country code is required to invite staff and send WhatsApp credentials');
   }
+  const cleanPhone = rawPhone.startsWith('+') ? `+${phoneDigits}` : phoneDigits;
+  const last10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
 
   const normalizedEmail = email.toLowerCase().trim();
 
   // 1. Find or create user
+  const userOrQuery = [{ email: normalizedEmail }, { phone: cleanPhone }];
+  if (last10) {
+    userOrQuery.push({ phone: { $regex: `${last10}$` } });
+  }
   let user = await User.findOne({
-    $or: [{ email: normalizedEmail }, { phone: cleanPhone }],
+    $or: userOrQuery,
   });
 
   let isNewUser = false;
