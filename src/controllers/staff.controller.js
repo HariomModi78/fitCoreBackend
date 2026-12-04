@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import GymMembership from '../models/GymMembership.js';
 import User from '../models/User.js';
 import AuditLog from '../models/AuditLog.js';
@@ -5,6 +6,40 @@ import ApiError from '../utils/apiError.js';
 import ApiResponse from '../utils/apiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { dispatchWhatsAppMessage, generateWhatsAppUrl } from '../utils/whatsappService.js';
+
+/**
+ * Generates a cryptographically secure, high-entropy temporary password
+ * containing uppercase, lowercase, digits, and WhatsApp-safe symbols.
+ */
+const generateSecureStaffPassword = (length = 20) => {
+  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const lower = 'abcdefghijklmnopqrstuvwxyz';
+  const digits = '0123456789';
+  const symbols = '!@#$%^&-+?=';
+  const allChars = upper + lower + digits + symbols;
+
+  const pick = (charset) => charset[crypto.randomInt(charset.length)];
+
+  // Ensure at least two characters from each character class
+  const chars = [
+    pick(upper), pick(upper),
+    pick(lower), pick(lower),
+    pick(digits), pick(digits),
+    pick(symbols), pick(symbols),
+  ];
+
+  while (chars.length < length) {
+    chars.push(pick(allChars));
+  }
+
+  // Fisher-Yates shuffle using crypto.randomInt
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+
+  return chars.join('');
+};
 
 export const getStaff = asyncHandler(async (req, res) => {
   const staffMemberships = await GymMembership.find({
@@ -41,8 +76,8 @@ export const inviteStaff = asyncHandler(async (req, res) => {
   let tempPassword = null;
 
   if (!user) {
-    // Generate a secure, user-friendly temporary password
-    tempPassword = 'FitCore@' + Math.floor(1000 + Math.random() * 9000);
+    // Generate a cryptographically secure, high-entropy temporary password
+    tempPassword = generateSecureStaffPassword(20);
     user = await User.create({
       name: name.trim(),
       email: normalizedEmail,
