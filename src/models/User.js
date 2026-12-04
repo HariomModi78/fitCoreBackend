@@ -54,6 +54,14 @@ const userSchema = new mongoose.Schema(
     phoneOtp: String,
     phoneOtpExpire: Date,
     lastLogin: Date,
+    termsAcceptedAt: Date,
+    termsVersion: String,
+    privacyVersion: String,
+    marketingConsent: {
+      type: Boolean,
+      default: false,
+    },
+    marketingConsentAt: Date,
   },
   { timestamps: true }
 );

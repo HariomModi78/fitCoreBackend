@@ -29,11 +29,18 @@ const setAuthCookie = (res, token) => {
   });
 };
 
+const CURRENT_TERMS_VERSION = '2026-12-01';
+const CURRENT_PRIVACY_VERSION = '2026-12-01';
+
 export const register = asyncHandler(async (req, res) => {
-  const { name, email, password, phone, gymName, verificationToken } = req.body;
+  const { name, email, password, phone, gymName, verificationToken, acceptTerms, marketingConsent } = req.body;
 
   if (!name || !email || !password || !gymName) {
     throw ApiError.badRequest('Name, email, password, and gym name are required');
+  }
+
+  if (acceptTerms !== true) {
+    throw ApiError.badRequest('You must accept the Terms of Service and Privacy Policy to create an account');
   }
 
   const normalizedEmail = email.toLowerCase().trim();
@@ -73,12 +80,19 @@ export const register = asyncHandler(async (req, res) => {
   }
 
   // Create user
+  const consentTimestamp = new Date();
+  const hasMarketingConsent = Boolean(marketingConsent);
   const user = await User.create({
     name,
     email: email.toLowerCase(),
     password,
     phone,
     phoneVerified,
+    termsAcceptedAt: consentTimestamp,
+    termsVersion: CURRENT_TERMS_VERSION,
+    privacyVersion: CURRENT_PRIVACY_VERSION,
+    marketingConsent: hasMarketingConsent,
+    ...(hasMarketingConsent ? { marketingConsentAt: consentTimestamp } : {}),
   });
 
   // Create Gym
