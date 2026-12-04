@@ -8,6 +8,7 @@ import Gym from '../models/Gym.js';
 import ApiError from '../utils/apiError.js';
 import ApiResponse from '../utils/apiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
+import { computeMemberTotalDue } from '../utils/dueSync.js';
 import { generateWhatsAppUrl } from '../utils/whatsappService.js';
 
 // Helper to compute end date based on duration & unit
@@ -153,13 +154,18 @@ export const createSubscription = asyncHandler(async (req, res) => {
   // 5. Update member and dispatch notification + audit concurrently in a single round-trip
   member.currentSubscriptionId = subscription._id;
   member.status = subStatus;
-  member.dueAmount = pendingDue;
+  member.dueAmount = await computeMemberTotalDue(member._id, req.gymId);
 
   const postTasks = [member.save()];
 
   if (hasDueReminder) {
     const gym = req.gym || (await Gym.findById(req.gymId));
-    const dueMessage = `Hi ${member.name}, gentle reminder from ${gym?.name || 'your gym'}. You have a pending due of ₹${pendingDue.toLocaleString()} for your ${plan.name} membership. Promised date: ${reminderDate.toLocaleDateString()}. Contact: ${gym?.phone || ''}.`;
+    const formattedReminderDate = reminderDate.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+    const dueMessage = `Hi ${member.name}, gentle reminder from ${gym?.name || 'your gym'}. You have a pending due of ₹${pendingDue.toLocaleString()} for your ${plan.name} membership. Promised date: ${formattedReminderDate}. Contact: ${gym?.phone || ''}.`;
     const whatsappUrl = member.phone ? generateWhatsAppUrl(member.phone, dueMessage) : '';
 
     postTasks.push(
@@ -325,13 +331,18 @@ export const renewSubscription = asyncHandler(async (req, res) => {
   // 5. Update member and dispatch notification + audit concurrently
   member.currentSubscriptionId = newSubscription._id;
   member.status = 'active';
-  member.dueAmount = pendingDue;
+  member.dueAmount = await computeMemberTotalDue(member._id, req.gymId);
 
   const postTasks = [member.save()];
 
   if (hasDueReminder) {
     const gym = req.gym || (await Gym.findById(req.gymId));
-    const dueMessage = `Hi ${member.name}, gentle reminder from ${gym?.name || 'your gym'}. You have a pending due of ₹${pendingDue.toLocaleString()} for your ${plan.name} renewal. Promised date: ${reminderDate.toLocaleDateString()}. Contact: ${gym?.phone || ''}.`;
+    const formattedReminderDate = reminderDate.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+    const dueMessage = `Hi ${member.name}, gentle reminder from ${gym?.name || 'your gym'}. You have a pending due of ₹${pendingDue.toLocaleString()} for your ${plan.name} renewal. Promised date: ${formattedReminderDate}. Contact: ${gym?.phone || ''}.`;
     const whatsappUrl = member.phone ? generateWhatsAppUrl(member.phone, dueMessage) : '';
 
     postTasks.push(

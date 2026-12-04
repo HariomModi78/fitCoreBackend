@@ -49,7 +49,29 @@ export const apiLimiter = rateLimit({
   },
 });
 
+/**
+ * Strict login rate limiter (prevents brute-force password guessing).
+ * Window: 15 minutes, Max: 5 failed attempts per IP.
+ */
+export const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: {
+    trustProxy: false,
+    xForwardedForHeader: false,
+  },
+  message: {
+    success: false,
+    statusCode: 429,
+    message: 'Too many failed login attempts from this IP. Please wait 15 minutes before trying again.',
+  },
+});
+
 export default {
   authLimiter,
+  loginLimiter,
   apiLimiter,
 };

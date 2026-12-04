@@ -62,6 +62,11 @@ const userSchema = new mongoose.Schema(
       default: false,
     },
     marketingConsentAt: Date,
+    failedLoginAttempts: {
+      type: Number,
+      default: 0,
+    },
+    lockUntil: Date,
   },
   { timestamps: true }
 );

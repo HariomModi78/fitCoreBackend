@@ -12,7 +12,7 @@ import {
   resetPassword,
 } from '../controllers/auth.controller.js';
 import { verifyJWT } from '../middlewares/auth.js';
-import { authLimiter } from '../middlewares/rateLimiter.js';
+import { authLimiter, loginLimiter } from '../middlewares/rateLimiter.js';
 
 const router = Router();
 
@@ -40,7 +40,7 @@ const optionalJWT = async (req, res, next) => {
 };
 
 router.post('/register', authLimiter, register);
-router.post('/login', authLimiter, login);
+router.post('/login', loginLimiter, login);
 router.post('/logout', logout);
 router.get('/me', verifyJWT, getCurrentUser);
 

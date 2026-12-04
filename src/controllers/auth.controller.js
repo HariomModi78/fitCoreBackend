@@ -246,9 +246,28 @@ export const login = asyncHandler(async (req, res) => {
     throw ApiError.unauthorized('Invalid email/mobile number or password');
   }
 
+  if (user.lockUntil && user.lockUntil > new Date()) {
+    const remainingMinutes = Math.ceil((user.lockUntil.getTime() - Date.now()) / 60000);
+    throw new ApiError(
+      429,
+      `Account temporarily locked due to too many failed login attempts. Try again in ${remainingMinutes} minute(s).`
+    );
+  }
+
   const isPasswordValid = await user.comparePassword(password);
   if (!isPasswordValid) {
+    const attempts = (user.failedLoginAttempts || 0) + 1;
+    user.failedLoginAttempts = attempts;
+    if (attempts >= 5) {
+      user.lockUntil = new Date(Date.now() + 15 * 60 * 1000);
+    }
+    await user.save({ validateBeforeSave: false });
     throw ApiError.unauthorized('Invalid email/mobile number or password');
+  }
+
+  if (user.failedLoginAttempts || user.lockUntil) {
+    user.failedLoginAttempts = 0;
+    user.lockUntil = undefined;
   }
 
   // Find user's gyms

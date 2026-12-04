@@ -30,7 +30,6 @@ app.use(
         defaultSrc: ["'self'"],
         scriptSrc: [
           "'self'",
-          "'unsafe-inline'",
           'https://checkout.razorpay.com',
         ],
         frameSrc: ["'self'", 'https://api.razorpay.com'],
@@ -139,7 +138,17 @@ app.use('/api', apiRouter);
 app.use(apiRouter);
 
 // Serve built frontend static assets in production (if frontend was bundled with backend)
-app.use(express.static(clientDistPath));
+app.use(
+  express.static(clientDistPath, {
+    maxAge: '1y',
+    immutable: true,
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.html') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.json')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  })
+);
 
 // For any non-API route, serve client index.html (SPA fallback)
 app.get('*', (req, res, next) => {

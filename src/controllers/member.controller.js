@@ -43,6 +43,23 @@ export const getMembers = asyncHandler(async (req, res) => {
     .skip(skip)
     .limit(parseInt(limit));
 
+  // Aggregate total net due across all subscriptions per member so multi-subscription dues are never understated
+  const memberIds = members.map((m) => m._id);
+  const dueTotals = memberIds.length
+    ? await Subscription.aggregate([
+        { $match: { gymId: req.gymId, memberId: { $in: memberIds } } },
+        { $group: { _id: '$memberId', totalDue: { $sum: { $ifNull: ['$dueAmount', 0] } } } },
+      ])
+    : [];
+  const dueMap = new Map(dueTotals.map((d) => [String(d._id), d.totalDue]));
+  const enrichedMembers = members.map((m) => {
+    const obj = m.toObject();
+    if (dueMap.has(String(m._id))) {
+      obj.dueAmount = dueMap.get(String(m._id));
+    }
+    return obj;
+  });
+
   // Count summaries for tabs
   const [totalCount, activeCount, expiredCount, upcomingCount] = await Promise.all([
     Member.countDocuments({ gymId: req.gymId, status: { $ne: 'archived' } }),
@@ -52,7 +69,7 @@ export const getMembers = asyncHandler(async (req, res) => {
   ]);
 
   return ApiResponse.success(res, {
-    members,
+    members: enrichedMembers,
     counts: {
       total: totalCount,
       active: activeCount,

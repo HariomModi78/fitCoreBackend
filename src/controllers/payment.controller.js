@@ -6,6 +6,7 @@ import AuditLog from '../models/AuditLog.js';
 import ApiError from '../utils/apiError.js';
 import ApiResponse from '../utils/apiResponse.js';
 import asyncHandler from '../utils/asyncHandler.js';
+import { computeMemberTotalDue } from '../utils/dueSync.js';
 
 export const getPayments = asyncHandler(async (req, res) => {
   const { memberId, method, search, page = 1, limit = 50 } = req.query;
@@ -77,8 +78,8 @@ export const getPayments = asyncHandler(async (req, res) => {
       },
       {
         $group: {
-          _id: null,
-          totalDue: {
+          _id: '$memberId',
+          memberDue: {
             $sum: {
               $cond: [
                 { $gt: ['$dueAmount', 0] },
@@ -87,6 +88,12 @@ export const getPayments = asyncHandler(async (req, res) => {
               ],
             },
           },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          totalDue: { $sum: '$memberDue' },
           count: { $sum: 1 },
         },
       },
@@ -100,8 +107,14 @@ export const getPayments = asyncHandler(async (req, res) => {
       },
       {
         $group: {
+          _id: '$memberId',
+          memberAdvance: { $sum: { $abs: '$dueAmount' } },
+        },
+      },
+      {
+        $group: {
           _id: null,
-          totalAdvance: { $sum: { $abs: '$dueAmount' } },
+          totalAdvance: { $sum: '$memberAdvance' },
           count: { $sum: 1 },
         },
       },
@@ -266,8 +279,8 @@ export const recordPayment = asyncHandler(async (req, res) => {
   }
   await subscription.save();
 
-  // Sync cached dueAmount to Member document (can be negative for advance)
-  member.dueAmount = subscription.dueAmount;
+  // Sync cached net dueAmount across all subscriptions to Member document
+  member.dueAmount = await computeMemberTotalDue(member._id, req.gymId);
   await member.save();
 
   // Audit log
